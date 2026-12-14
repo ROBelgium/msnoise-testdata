@@ -1,0 +1,46 @@
+name: Doc data release
+
+# Builds the data of the MSNoise documentation notebooks (doc_data/build.py)
+# and publishes it as the assets of a release (default doc-data-1), fetched by
+# msnoise.demo.data.fetch_doc_data. Started by hand (Actions → Run workflow).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        default: doc-data-1
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install MSNoise
+        run: pip install "msnoise @ git+https://github.com/ROBelgium/MSNoise"
+      - name: Build the assets
+        run: python doc_data/build.py
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Data of the MSNoise documentation notebooks, fetched by
+          `msnoise.demo.data.fetch_doc_data` (not needed to use MSNoise).
+
+          - `ridgecrest_CI.*_BHZ_2019.tar`: SDS day files (2019-06-20 to 2019-08-10)
+            of CI.JRC2 and CI.TOW2, BHZ, from the Southern California Earthquake
+            Data Center (SCEDC, Caltech; doi:10.7909/C3WD3xH1). Please cite SCEDC.
+          - `mrp__<paper>__level_<level>_<sha>.tar.zst`: mirrors of MSNoise
+            Reproducible Papers result levels (originals: ftp-as.oma.be, Royal
+            Observatory of Belgium), same sha256 as in each bundle_pointer.yaml.
+
+          SHA256SUMS:
+          NOTES
+          sed 's/^/    /' assets/SHA256SUMS >> notes.md
+          gh release create "${{ inputs.tag }}" assets/* --title "Doc data (${{ inputs.tag }})" --notes-file notes.md
