@@ -2,28 +2,30 @@
 
 - Ridgecrest: SDS day files of CI.JRC2 and CI.TOW2 (BHZ), 2019-06-20 .. 2019-08-10,
   from SCEDC, written by msnoise.demo.data.fetch_ridgecrest; one tar per station.
-- MRP: mirrors of the result levels used by the MSNoise notebooks (sha256 checked).
-Writes assets/ and assets/SHA256SUMS.
+- MRP: mirrors of the result levels used by the MSNoise notebooks; URLs and
+  sha256 from each paper's bundle_pointer.yaml (MSNoise Reproducible Papers).
+Writes assets/ and assets/SHA256SUMS. Verbose: every step is logged.
 """
 import hashlib
+import logging
 import os
 import subprocess
+import sys
+import time
 import urllib.request
 
-from msnoise.demo.data import fetch_ridgecrest
+logging.basicConfig(level=logging.INFO, stream=sys.stdout,
+                    format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("doc_data")
 
 OUT = "assets"
 SDS = os.path.abspath("sds")
 START, END = "2019-06-20", "2019-08-10"
-MRP = "ftp://ftp-as.oma.be/dist/astro/Lecocq.T/MRP"
-LEVELS = {  # paper: [(level, sha256)]
-    "2014_Lecocq_MSNoiseUndervolc": [
-        ("dvv", "bcb4b08d34179137d44bdd8a9ec65924246d6a5b33c32740bf7c7e745ba62995")],
-    "2016_DePlaen_PitonDeLaFournaise": [
-        ("dvv", "8db8a3c357e0d08b7996f435ea9aeb28422962c2deb222517546faca70faa8b8"),
-        ("stack", "94cd58f79afcc8339058e4790db8e88ff0313291b0cf02b9e0dbe984b0de4e5b")],
-    "2016_Taira_Lassen": [
-        ("dvv", "b98b53d75d7d1c14ba15653c009c78cf7c5a127986ffae95fd0b221a5fa58025")],
+STATIONS = ("JRC2", "TOW2")
+LEVELS = {  # paper: levels used by the notebooks
+    "2014_Lecocq_MSNoiseUndervolc": ["dvv"],
+    "2016_DePlaen_PitonDeLaFournaise": ["dvv", "stack"],
+    "2016_Taira_Lassen": ["dvv"],
 }
 
 
@@ -35,20 +37,60 @@ def sha256(path):
     return h.hexdigest()
 
 
-os.makedirs(OUT, exist_ok=True)
-fetch_ridgecrest(START, END, sds=SDS)
-for sta in ("JRC2", "TOW2"):
-    tar = f"{OUT}/ridgecrest_CI.{sta}_BHZ_2019.tar"
-    subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
-                    "--numeric-owner", "-C", SDS, "-cf", tar, f"2019/CI/{sta}"], check=True)
-for paper, levels in LEVELS.items():
-    for level, sha in levels:
-        dest = f"{OUT}/mrp__{paper}__level_{level}_{sha[:12]}.tar.zst"
-        urllib.request.urlretrieve(f"{MRP}/{paper}/level_{level}.tar.zst", dest)
-        if sha256(dest) != sha:
-            raise SystemExit(f"{dest}: sha256 mismatch")
-with open(f"{OUT}/SHA256SUMS", "w") as f:
-    for fn in sorted(os.listdir(OUT)):
-        if fn != "SHA256SUMS":
-            f.write(f"{sha256(os.path.join(OUT, fn))}  {fn}\n")
-print(open(f"{OUT}/SHA256SUMS").read())
+def mb(path):
+    return os.path.getsize(path) / 1e6
+
+
+def ridgecrest():
+    import inspect
+    import pandas as pd
+    from msnoise.demo.data import fetch_ridgecrest
+    # always from the data centre (newer MSNoise: source="fdsn" skips the doc data)
+    kw = {"source": "fdsn"} if "source" in inspect.signature(fetch_ridgecrest).parameters else {}
+    days = pd.date_range(START, END)
+    log.info("Ridgecrest: %d days x %d stations from SCEDC into %s", len(days),
+             len(STATIONS), SDS)
+    for k, day in enumerate(days, 1):            # day by day: progress in the log
+        t0 = time.time()
+        fetch_ridgecrest(day, day, stations=[f"CI.{s}" for s in STATIONS], sds=SDS, **kw)
+        log.info("  %s (%d/%d) %.1f s", day.date(), k, len(days), time.time() - t0)
+    for sta in STATIONS:
+        tar = f"{OUT}/ridgecrest_CI.{sta}_BHZ_2019.tar"
+        files = sum(len(f) for _, _, f in os.walk(os.path.join(SDS, "2019", "CI", sta)))
+        subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
+                        "--numeric-owner", "-C", SDS, "-cf", tar, f"2019/CI/{sta}"],
+                       check=True)
+        log.info("  %s: %d files, %.1f MB", tar, files, mb(tar))
+
+
+def mrp():
+    from msnoise.papers import MRP
+    reg = MRP(cache_dir=os.path.abspath("mrp_meta"))
+    for paper, levels in LEVELS.items():
+        pointer = reg.get_paper(paper)._pointer.get("levels", {})
+        for level in levels:
+            entry = pointer[level]
+            url, sha = entry["url"], entry["sha256"]
+            dest = f"{OUT}/mrp__{paper}__level_{level}_{sha[:12]}.tar.zst"
+            log.info("MRP %s level %s: %s", paper, level, url)
+            t0 = time.time()
+            urllib.request.urlretrieve(url, dest)
+            got = sha256(dest)
+            if got != sha:
+                raise SystemExit(f"{dest}: sha256 {got} != {sha} (bundle_pointer.yaml)")
+            log.info("  %.1f MB in %.0f s, sha256 ok", mb(dest), time.time() - t0)
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    mrp()               # first: quick, fails early on a moved archive
+    ridgecrest()
+    with open(f"{OUT}/SHA256SUMS", "w") as f:
+        for fn in sorted(os.listdir(OUT)):
+            if fn != "SHA256SUMS":
+                f.write(f"{sha256(os.path.join(OUT, fn))}  {fn}\n")
+    log.info("SHA256SUMS:\n%s", open(f"{OUT}/SHA256SUMS").read())
+
+
+if __name__ == "__main__":
+    main()

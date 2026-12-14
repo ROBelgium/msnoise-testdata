@@ -24,7 +24,7 @@ jobs:
       - name: Install MSNoise
         run: pip install "msnoise @ git+https://github.com/ROBelgium/MSNoise"
       - name: Build the assets
-        run: python doc_data/build.py
+        run: python -u doc_data/build.py
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
